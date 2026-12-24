@@ -629,8 +629,8 @@
           <h2>Bon retour parmi nous</h2>
           <p class="sub">Connectez-vous à votre espace parent ou enseignant.</p>
           <form id="form-login" novalidate>
-            <label for="login-id">Email ou téléphone</label>
-            <input id="login-id" type="text" placeholder="exemple@email.com ou +228 ..." autocomplete="username">
+            <label for="login-id">Email</label>
+            <input id="login-id" type="text" placeholder="exemple@email.com" autocomplete="username">
             <label for="login-pass">Mot de passe</label>
             <input id="login-pass" type="password" placeholder="••••••••" autocomplete="current-password">
             <div class="row">
@@ -658,8 +658,8 @@
               <option value="enseignant" id="opt-teacher" disabled>Enseignant</option>
             </select>
             <p class="hint" id="teacher-note">Le compte enseignant sera disponible dès qu'un parent aura créé son compte.</p>
-            <label for="su-contact">Email ou téléphone</label>
-            <input id="su-contact" type="text" placeholder="exemple@email.com ou +228 ..." autocomplete="email">
+            <label for="su-contact">Email</label>
+            <input id="su-contact" type="text" placeholder="exemple@email.com" autocomplete="email">
             <label for="su-pass">Mot de passe</label>
             <input id="su-pass" type="password" placeholder="8 caractères minimum" autocomplete="new-password">
             <label for="su-pass2">Confirmer le mot de passe</label>
@@ -685,7 +685,18 @@
   </div>
 </footer>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script>
+  // ---- Connexion à Supabase ----
+  const SUPABASE_URL = 'https://wccrakjfekfzefrmsuth.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_Ae34o5aAenj_tTF51n1IwQ_Qgek_nXa';
+  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+  const $ = id => document.getElementById(id);
+  const emailOk = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+  function setMsg(id, text, ok) { const el = $(id); el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'err'); }
+  let me = null; // { id, nom, role, email }
+
   // ---- Rideau rouge : fermé au chargement, s'ouvre au clic ----
   (function () {
     const curtain = document.getElementById('curtain');
@@ -700,89 +711,71 @@
     curtain.addEventListener('click', openCurtain);
   })();
 
-  // ---- Stockage local (DÉMONSTRATION uniquement) ----
-  // En production : base de données et serveur avec mots de passe chiffrés.
-  const K = { accounts: 'idee_comptes', session: 'idee_session', enrol: 'idee_inscriptions' };
-  const read = k => { try { return JSON.parse(localStorage.getItem(k)) || []; } catch (e) { return []; } };
-  const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
-  const $ = id => document.getElementById(id);
-
-  const emailOrPhone = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) || /^\+?[0-9\s]{8,}$/.test(v);
-  function setMsg(id, text, ok) { const el = $(id); el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'err'); }
-
-  function currentUser() {
-    let id = null; try { id = localStorage.getItem(K.session); } catch (e) {}
-    return read(K.accounts).find(a => a.id === id) || null;
+  // ---- Affichage selon l'état de connexion ----
+  async function loadMe() {
+    const { data: { user } } = await sb.auth.getUser();
+    if (!user) { me = null; return; }
+    const { data } = await sb.from('profiles').select('nom, role').eq('id', user.id).maybeSingle();
+    me = data ? { id: user.id, email: user.email, nom: data.nom, role: data.role } : null;
   }
 
-  // ---- Affichage selon l'état de connexion ----
-  function refreshAuth() {
-    const u = currentUser();
-    const isParent = !!u && u.role === 'parent';
-    const hasParent = read(K.accounts).some(a => a.role === 'parent');
-
-    $('status-box').hidden = !u;
-    $('auth-forms').hidden = !!u;
-    if (u) $('status-text').textContent = 'Connecté : ' + u.name + ' (' + (u.role === 'parent' ? "Parent d'élève" : 'Enseignant') + ')';
-    $('nav-compte').textContent = u ? 'Mon espace' : 'Mon compte';
+  async function refreshAuth() {
+    await loadMe();
+    const isParent = !!me && me.role === 'parent';
+    $('status-box').hidden = !me;
+    $('auth-forms').hidden = !!me;
+    if (me) $('status-text').textContent = 'Connecté : ' + me.nom + ' (' + (me.role === 'parent' ? "Parent d'élève" : 'Enseignant') + ')';
+    $('nav-compte').textContent = me ? 'Mon espace' : 'Mon compte';
 
     $('enfant-locked').hidden = isParent;
     $('enfant-wrap').hidden = !isParent;
-    renderMine(isParent ? u : null);
-    if (isParent) {
-      $('en-parent').value = u.name;
-      if (!$('en-tel').value) $('en-tel').value = emailOrPhone(u.contact) ? u.contact : '';
-    }
+    if (isParent) $('en-parent').value = me.nom;
+    await renderMine();
 
-    // Les enseignants ne peuvent s'inscrire qu'après qu'un parent a créé son compte
+    const { data: hasParent } = await sb.rpc('parent_exists');
     $('opt-teacher').disabled = !hasParent;
     $('teacher-note').textContent = hasParent
       ? 'Compte enseignant disponible.'
-      : 'Le compte enseignant sera disponible dès qu\'un parent aura créé son compte.';
+      : "Le compte enseignant sera disponible dès qu'un parent aura créé son compte.";
   }
+  sb.auth.onAuthStateChange(() => setTimeout(refreshAuth, 0));
 
   // ---- Inscription ----
-  $('form-signup').addEventListener('submit', e => {
+  $('form-signup').addEventListener('submit', async e => {
     e.preventDefault();
     const name = $('su-name').value.trim();
     const role = $('su-role').value;
-    const contact = $('su-contact').value.trim();
-    const p1 = $('su-pass').value;
-    const p2 = $('su-pass2').value;
-    const accounts = read(K.accounts);
-
-    if (!name || !role || !contact || !p1 || !p2) return setMsg('msg-signup', 'Veuillez remplir tous les champs.', false);
-    if (!emailOrPhone(contact)) return setMsg('msg-signup', 'Email ou numéro de téléphone invalide.', false);
+    const email = $('su-contact').value.trim();
+    const p1 = $('su-pass').value, p2 = $('su-pass2').value;
+    if (!name || !role || !email || !p1 || !p2) return setMsg('msg-signup', 'Veuillez remplir tous les champs.', false);
+    if (!emailOk(email)) return setMsg('msg-signup', 'Adresse email invalide.', false);
     if (p1.length < 8) return setMsg('msg-signup', 'Le mot de passe doit contenir au moins 8 caractères.', false);
     if (p1 !== p2) return setMsg('msg-signup', 'Les mots de passe ne correspondent pas.', false);
-    if (accounts.some(a => a.contact === contact)) return setMsg('msg-signup', 'Un compte existe déjà avec cet email ou ce numéro.', false);
-    if (role === 'enseignant' && !accounts.some(a => a.role === 'parent'))
-      return setMsg('msg-signup', 'Un parent doit d\'abord créer son compte.', false);
 
-    const account = { id: Date.now().toString(36), name, role, contact, pass: p1 };
-    accounts.push(account);
-    write(K.accounts, accounts);
-    try { localStorage.setItem(K.session, account.id); } catch (e) {}
+    const { data, error } = await sb.auth.signUp({
+      email, password: p1, options: { data: { nom: name, role } }
+    });
+    if (error) return setMsg('msg-signup', error.message, false);
     e.target.reset();
+    if (data.session) { setMsg('msg-signup', 'Compte créé. Vous êtes connecté.', true); }
+    else { setMsg('msg-signup', 'Compte créé. Vérifiez votre boîte email pour confirmer votre adresse, puis connectez-vous.', true); }
     refreshAuth();
-    setMsg('msg-signup', 'Compte créé. Vous êtes connecté.', true);
   });
 
   // ---- Connexion ----
-  $('form-login').addEventListener('submit', e => {
+  $('form-login').addEventListener('submit', async e => {
     e.preventDefault();
-    const id = $('login-id').value.trim();
+    const email = $('login-id').value.trim();
     const pass = $('login-pass').value;
-    if (!id || !pass) return setMsg('msg-login', 'Veuillez remplir tous les champs.', false);
-    const acc = read(K.accounts).find(a => a.contact === id && a.pass === pass);
-    if (!acc) return setMsg('msg-login', 'Email/téléphone ou mot de passe incorrect.', false);
-    try { localStorage.setItem(K.session, acc.id); } catch (err) {}
+    if (!email || !pass) return setMsg('msg-login', 'Veuillez remplir tous les champs.', false);
+    const { error } = await sb.auth.signInWithPassword({ email, password: pass });
+    if (error) return setMsg('msg-login', 'Email ou mot de passe incorrect.', false);
     e.target.reset();
     refreshAuth();
   });
 
-  $('btn-logout').addEventListener('click', () => {
-    try { localStorage.removeItem(K.session); } catch (e) {}
+  $('btn-logout').addEventListener('click', async () => {
+    await sb.auth.signOut();
     refreshAuth();
   });
 
@@ -799,12 +792,24 @@
   $('go-signup').addEventListener('click', e => { e.preventDefault(); showTab(false); });
   $('go-login').addEventListener('click', e => { e.preventDefault(); showTab(true); });
 
-  // ---- Mes enfants : classe de chaque enfant inscrit ----
-  function renderMine(u) {
+  // ---- Pages : accueil ou inscription d'enfant ----
+  function route() {
+    const enf = location.hash === '#inscription-enfant';
+    document.querySelectorAll('main > section').forEach(sec => {
+      sec.hidden = enf ? sec.id !== 'inscription-enfant' : sec.id === 'inscription-enfant';
+    });
+    if (enf) window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', route);
+
+  // ---- Mes enfants ----
+  async function renderMine() {
     const box = $('mes-enfants');
     box.textContent = '';
-    const mine = u ? read(K.enrol).filter(r => r.parentContact === u.contact) : [];
-    if (!mine.length) { box.hidden = true; return; }
+    if (!me || me.role !== 'parent') { box.hidden = true; return; }
+    const { data: mine } = await sb.from('inscriptions')
+      .select('reference, prenom, nom, classe, annee').order('created_at', { ascending: true });
+    if (!mine || !mine.length) { box.hidden = true; return; }
     box.hidden = false;
     box.className = 'glass-inner';
     const t = document.createElement('h2');
@@ -817,7 +822,7 @@
       const who = document.createElement('div'); who.className = 'who';
       who.textContent = r.prenom + ' ' + r.nom;
       const meta = document.createElement('div'); meta.className = 'meta';
-      meta.textContent = 'Réf. ' + r.ref + ' · ' + r.annee;
+      meta.textContent = 'Réf. ' + r.reference + ' · ' + r.annee;
       left.appendChild(who); left.appendChild(meta);
       const cls = document.createElement('div'); cls.className = 'cls';
       cls.textContent = r.classe;
@@ -825,22 +830,12 @@
       box.appendChild(card);
     });
     const sep = document.createElement('p');
-    sep.className = 'hint';
-    sep.style.marginTop = '12px';
+    sep.className = 'hint'; sep.style.marginTop = '12px';
     sep.textContent = 'Pour inscrire un autre enfant, utilisez le formulaire ci-dessous.';
     box.appendChild(sep);
   }
 
-  // ---- Inscription d'un enfant : page dédiée ----
-  function route() {
-    const enf = location.hash === '#inscription-enfant';
-    document.querySelectorAll('main > section').forEach(sec => {
-      sec.hidden = enf ? sec.id !== 'inscription-enfant' : sec.id === 'inscription-enfant';
-    });
-    if (enf) window.scrollTo(0, 0);
-  }
-  window.addEventListener('hashchange', route);
-
+  // ---- Formulaire d'inscription d'enfant ----
   function computeAge() {
     const v = $('en-naissance').value;
     if (!v) { $('en-age').value = ''; return; }
@@ -852,7 +847,6 @@
   }
   $('en-naissance').addEventListener('change', computeAge);
 
-  // Choix de la classe par cartes
   document.querySelectorAll('#class-chips .chip').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#class-chips .chip').forEach(b => b.classList.remove('selected'));
@@ -864,80 +858,12 @@
     $('en-classe').value = '';
     document.querySelectorAll('#class-chips .chip').forEach(b => b.classList.remove('selected'));
   }
-
-  function renderRecap(rec) {
-    const box = $('recap');
-    box.textContent = '';
-    const hero = document.createElement('div');
-    hero.className = 'class-hero';
-    const k = document.createElement('div'); k.className = 'k';
-    k.textContent = 'Classe de ' + rec.prenom + ' ' + rec.nom;
-    const cn = document.createElement('div'); cn.className = 'class-name';
-    cn.textContent = rec.classe;
-    const s = document.createElement('div'); s.className = 's';
-    s.textContent = 'Année scolaire ' + rec.annee + ' · attribution confirmée par le secrétariat';
-    hero.appendChild(k); hero.appendChild(cn); hero.appendChild(s);
-    box.appendChild(hero);
-    const card = document.createElement('div');
-    card.className = 'recap-card';
-
-    const badge = document.createElement('p');
-    badge.innerHTML = '';
-    const span = document.createElement('span');
-    span.className = 'badge';
-    span.textContent = 'En attente de confirmation';
-    const ref = document.createElement('span');
-    ref.style.cssText = 'margin-left:10px;font-weight:800;color:var(--green);letter-spacing:1px';
-    ref.textContent = 'N° ' + rec.ref;
-    badge.appendChild(span); badge.appendChild(ref);
-    card.appendChild(badge);
-
-    const rows = [
-      ['Nom de l\'enfant', rec.nom], ['Prénom', rec.prenom], ['Sexe', rec.sexe],
-      ['Date de naissance', rec.naissance], ['Âge', rec.age + ' ans'],
-      ['Lieu de naissance', rec.lieu || '—'],
-      ['Classe demandée', rec.classe], ['Année scolaire', rec.annee],
-      ['Ancienne école', rec.ecole || '—'], ['Parent ou tuteur', rec.parent],
-      ['Lien', rec.lien], ['Téléphone', rec.tel],
-      ['Quartier / adresse', rec.quartier], ['Remarque', rec.note || '—']
-    ];
-    const dl = document.createElement('dl');
-    rows.forEach(([k, v]) => {
-      const dt = document.createElement('dt'); dt.textContent = k;
-      const dd = document.createElement('dd'); dd.textContent = v;
-      dl.appendChild(dt); dl.appendChild(dd);
-    });
-    card.appendChild(dl);
-    box.appendChild(card);
-
-    // Autres demandes du même parent
-    const mine = read(K.enrol).filter(r => r.parentContact === rec.parentContact && r.ref !== rec.ref);
-    if (mine.length) {
-      const card2 = document.createElement('div');
-      card2.className = 'recap-card';
-      const t = document.createElement('p');
-      t.style.cssText = 'font-weight:700;color:var(--blue);margin-bottom:6px';
-      t.textContent = 'Vos autres demandes';
-      card2.appendChild(t);
-      mine.forEach(r => {
-        const row = document.createElement('div');
-        row.className = 'prev-item';
-        const a = document.createElement('span'); a.textContent = r.prenom + ' ' + r.nom;
-        const b = document.createElement('span'); b.textContent = r.classe + ' · ' + r.annee + ' · ' + r.ref;
-        row.appendChild(a); row.appendChild(b);
-        card2.appendChild(row);
-      });
-      box.appendChild(card2);
-    }
-  }
-
   function showEnrolForm() { clearClass(); $('enfant-done').hidden = true; $('enfant-wrap').hidden = false; refreshAuth(); }
+  $('btn-new-enfant').addEventListener('click', showEnrolForm);
 
-  $('form-enfant').addEventListener('submit', e => {
+  $('form-enfant').addEventListener('submit', async e => {
     e.preventDefault();
-    const u = currentUser();
-    if (!u || u.role !== 'parent') return setMsg('msg-enfant', 'Connectez-vous avec un compte parent.', false);
-
+    if (!me || me.role !== 'parent') return setMsg('msg-enfant', 'Connectez-vous avec un compte parent.', false);
     const f = {
       nom: $('en-nom').value.trim(), prenom: $('en-prenom').value.trim(),
       sexe: $('en-sexe').value, naissance: $('en-naissance').value,
@@ -948,26 +874,92 @@
     };
     if (!f.nom || !f.prenom || !f.sexe || !f.naissance || !f.classe || !f.lien || !f.tel || !f.quartier)
       return setMsg('msg-enfant', 'Veuillez remplir tous les champs obligatoires (*).', false);
-    if (!emailOrPhone(f.tel)) return setMsg('msg-enfant', 'Numéro de téléphone invalide.', false);
+    if (!/^\+?[0-9\s]{8,}$/.test(f.tel)) return setMsg('msg-enfant', 'Numéro de téléphone invalide.', false);
     const age = parseInt($('en-age').value, 10);
     if (isNaN(age) || age < 2 || age > 18)
-      return setMsg('msg-enfant', 'L\'âge de l\'enfant doit être compris entre 2 et 18 ans.', false);
+      return setMsg('msg-enfant', "L'âge de l'enfant doit être compris entre 2 et 18 ans.", false);
 
-    const ref = 'IA-' + Date.now().toString(36).toUpperCase().slice(-6);
-    const list = read(K.enrol);
-    list.push({ ref, ...f, age, parent: u.name, parentContact: u.contact });
-    write(K.enrol, list);
+    const reference = 'IA-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+    const row = { reference, ...f, lieu: f.lieu || null, ecole: f.ecole || null, note: f.note || null };
+    const { error } = await sb.from('inscriptions').insert(row);
+    if (error) return setMsg('msg-enfant', "Impossible d'enregistrer l'inscription : " + error.message, false);
 
-    renderRecap(list[list.length - 1]);
+    await renderRecap({ ...row, age, parent: me.nom });
     $('enfant-wrap').hidden = true;
     $('enfant-done').hidden = false;
     e.target.reset();
     clearClass();
     $('en-age').value = '';
-    $('en-parent').value = u.name;
+    $('en-parent').value = me.nom;
     window.scrollTo(0, 0);
   });
-  $('btn-new-enfant').addEventListener('click', showEnrolForm);
+
+  // ---- Récapitulatif après inscription ----
+  async function renderRecap(rec) {
+    const box = $('recap');
+    box.textContent = '';
+
+    const hero = document.createElement('div');
+    hero.className = 'class-hero';
+    const k = document.createElement('div'); k.className = 'k';
+    k.textContent = 'Classe de ' + rec.prenom + ' ' + rec.nom;
+    const cn = document.createElement('div'); cn.className = 'class-name';
+    cn.textContent = rec.classe;
+    const s = document.createElement('div'); s.className = 's';
+    s.textContent = 'Année scolaire ' + rec.annee + ' · attribution confirmée par le secrétariat';
+    hero.appendChild(k); hero.appendChild(cn); hero.appendChild(s);
+    box.appendChild(hero);
+
+    const card = document.createElement('div');
+    card.className = 'recap-card';
+    const badge = document.createElement('p');
+    const span = document.createElement('span');
+    span.className = 'badge';
+    span.textContent = 'En attente de confirmation';
+    const ref = document.createElement('span');
+    ref.style.cssText = 'margin-left:10px;font-weight:800;color:var(--green);letter-spacing:1px';
+    ref.textContent = 'N° ' + rec.reference;
+    badge.appendChild(span); badge.appendChild(ref);
+    card.appendChild(badge);
+
+    const rows = [
+      ["Nom de l'enfant", rec.nom], ['Prénom', rec.prenom], ['Sexe', rec.sexe],
+      ['Date de naissance', rec.naissance], ['Âge', rec.age + ' ans'],
+      ['Lieu de naissance', rec.lieu || '—'],
+      ['Classe demandée', rec.classe], ['Année scolaire', rec.annee],
+      ['Ancienne école', rec.ecole || '—'], ['Parent ou tuteur', rec.parent],
+      ['Lien', rec.lien], ['Téléphone', rec.tel],
+      ['Quartier / adresse', rec.quartier], ['Remarque', rec.note || '—']
+    ];
+    const dl = document.createElement('dl');
+    rows.forEach(([kk, v]) => {
+      const dt = document.createElement('dt'); dt.textContent = kk;
+      const dd = document.createElement('dd'); dd.textContent = v;
+      dl.appendChild(dt); dl.appendChild(dd);
+    });
+    card.appendChild(dl);
+    box.appendChild(card);
+
+    const { data: others } = await sb.from('inscriptions')
+      .select('reference, prenom, nom, classe, annee').neq('reference', rec.reference);
+    if (others && others.length) {
+      const card2 = document.createElement('div');
+      card2.className = 'recap-card';
+      const t = document.createElement('p');
+      t.style.cssText = 'font-weight:700;color:var(--blue);margin-bottom:6px';
+      t.textContent = 'Vos autres demandes';
+      card2.appendChild(t);
+      others.forEach(r => {
+        const row = document.createElement('div');
+        row.className = 'prev-item';
+        const a = document.createElement('span'); a.textContent = r.prenom + ' ' + r.nom;
+        const b = document.createElement('span'); b.textContent = r.classe + ' · ' + r.annee + ' · ' + r.reference;
+        row.appendChild(a); row.appendChild(b);
+        card2.appendChild(row);
+      });
+      box.appendChild(card2);
+    }
+  }
 
   route();
   refreshAuth();
