@@ -894,7 +894,12 @@
   // ---- Connexion à Supabase ----
   const SUPABASE_URL = 'https://wccrakjfekfzefrmsuth.supabase.co';
   const SUPABASE_KEY = 'sb_publishable_Ae34o5aAenj_tTF51n1IwQ_Qgek_nXa';
-  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+  // Si la bibliothèque Supabase ne se charge pas (réseau bloqué), le site le signale au lieu de rester muet
+  const sb = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+  function needNet() {
+    ['msg-login', 'msg-signup', 'msg-enfant'].forEach(id =>
+      setMsg(id, 'Service de connexion indisponible. Vérifiez votre connexion internet, puis rechargez la page (F5).', false));
+  }
 
   const $ = id => document.getElementById(id);
   const emailOk = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
@@ -942,11 +947,12 @@
       ? 'Compte enseignant disponible.'
       : "Le compte enseignant sera disponible dès qu'un parent aura créé son compte.";
   }
-  sb.auth.onAuthStateChange(() => setTimeout(refreshAuth, 0));
+  if (sb) sb.auth.onAuthStateChange(() => setTimeout(refreshAuth, 0));
 
   // ---- Inscription ----
   $('form-signup').addEventListener('submit', async e => {
     e.preventDefault();
+    if (!sb) return needNet();
     const name = $('su-name').value.trim();
     const role = $('su-role').value;
     const email = $('su-contact').value.trim();
@@ -969,6 +975,7 @@
   // ---- Connexion ----
   $('form-login').addEventListener('submit', async e => {
     e.preventDefault();
+    if (!sb) return needNet();
     const email = $('login-id').value.trim();
     const pass = $('login-pass').value;
     if (!email || !pass) return setMsg('msg-login', 'Veuillez remplir tous les champs.', false);
@@ -979,7 +986,7 @@
   });
 
   $('btn-logout').addEventListener('click', async () => {
-    await sb.auth.signOut();
+    if (sb) await sb.auth.signOut();
     refreshAuth();
   });
 
@@ -1067,6 +1074,7 @@
 
   $('form-enfant').addEventListener('submit', async e => {
     e.preventDefault();
+    if (!sb) return needNet();
     if (!me || me.role !== 'parent') return setMsg('msg-enfant', 'Connectez-vous avec un compte parent.', false);
     const f = {
       nom: $('en-nom').value.trim(), prenom: $('en-prenom').value.trim(),
@@ -1166,7 +1174,7 @@
   }
 
   route();
-  refreshAuth();
+  if (sb) refreshAuth();
 </script>
 </body>
 </html>
