@@ -627,6 +627,7 @@
     <a href="#classes">Classes</a>
     <a href="#inscription-enfant">Inscrire un enfant</a>
     <a href="#compte" id="nav-compte">Mon compte</a>
+    <a href="#admin" id="nav-admin" hidden>Administration</a>
   </nav>
 </header>
 
@@ -840,7 +841,7 @@
             <input id="login-pass" type="password" placeholder="••••••••" autocomplete="current-password">
             <div class="row">
               <label class="check"><input type="checkbox" style="width:auto"> Se souvenir de moi</label>
-              <a href="#compte">Mot de passe oublié ?</a>
+              <a href="#" id="forgot">Mot de passe oublié ?</a>
             </div>
             <button class="btn" type="submit">Se connecter</button>
             <div id="msg-login" class="msg"></div>
@@ -882,6 +883,28 @@
   </section>
 </main>
 
+  <section id="admin" class="section" hidden>
+    <div class="glass">
+      <h2>Espace administration</h2>
+      <p class="sub">Toutes les demandes d'inscription. Validez ou refusez chaque demande ; le parent voit le statut.</p>
+      <div class="fields2">
+        <div>
+          <label for="ad-filter">Filtrer par classe</label>
+          <select id="ad-filter">
+            <option value="">Toutes les classes</option>
+            <option>Petite section</option><option>Moyenne section</option><option>Grande section</option>
+            <option>CP</option><option>CE1</option><option>CE2</option><option>CM1</option><option>CM2</option>
+            <option>6e</option><option>5e</option><option>4e</option><option>3e</option>
+          </select>
+        </div>
+        <div style="display:flex;align-items:flex-end">
+          <button class="btn ghost" type="button" id="ad-refresh" style="margin-top:0">Actualiser</button>
+        </div>
+      </div>
+      <div id="ad-list" style="margin-top:16px"></div>
+    </div>
+  </section>
+
 <footer class="footer" style="padding:24px 16px 40px">
   <div class="motto"><span>Travail</span>·<span>Rigueur</span>·<span>Réussite</span></div>
   <div style="margin-top:10px">
@@ -897,6 +920,13 @@
   const SUPABASE_KEY = 'sb_publishable_Ae34o5aAenj_tTF51n1IwQ_Qgek_nXa';
   // Si la bibliothèque Supabase ne se charge pas (réseau bloqué), le site le signale au lieu de rester muet
   const sb = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+  async function withTimeout(promise, ms = 12000) {
+    let t;
+    const limit = new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms); });
+    try { return await Promise.race([promise, limit]); }
+    finally { clearTimeout(t); }
+  }
+  const NO_SERVER = 'Le serveur ne répond pas. Vérifiez votre connexion internet (ou essayez un autre réseau), puis réessayez.';
   function needNet() {
     ['msg-login', 'msg-signup', 'msg-enfant'].forEach(id =>
       setMsg(id, 'Service de connexion indisponible. Vérifiez votre connexion internet, puis rechargez la page (F5).', false));
@@ -937,6 +967,10 @@
     if (me) $('status-text').textContent = 'Connecté : ' + me.nom + ' (' + (me.role === 'parent' ? "Parent d'élève" : 'Enseignant') + ')';
     $('nav-compte').textContent = me ? 'Mon espace' : 'Mon compte';
 
+    const isAdmin = !!me && me.role === 'admin';
+    $('admin').hidden = !isAdmin;
+    $('nav-admin').hidden = !isAdmin;
+    if (isAdmin) renderAdmin();
     $('enfant-locked').hidden = isParent;
     $('enfant-wrap').hidden = !isParent;
     if (isParent) $('en-parent').value = me.nom;
@@ -963,9 +997,12 @@
     if (p1.length < 8) return setMsg('msg-signup', 'Le mot de passe doit contenir au moins 8 caractères.', false);
     if (p1 !== p2) return setMsg('msg-signup', 'Les mots de passe ne correspondent pas.', false);
 
-    const { data, error } = await sb.auth.signUp({
-      email, password: p1, options: { data: { nom: name, role } }
-    });
+    setMsg('msg-signup', 'Création du compte en cours…', true);
+    let res;
+    try {
+      res = await withTimeout(sb.auth.signUp({ email, password: p1, options: { data: { nom: name, role } } }));
+    } catch (err) { return setMsg('msg-signup', NO_SERVER, false); }
+    const { data, error } = res;
     if (error) return setMsg('msg-signup', error.message, false);
     e.target.reset();
     if (data.session) { setMsg('msg-signup', 'Compte créé. Vous êtes connecté.', true); }
@@ -980,10 +1017,27 @@
     const email = $('login-id').value.trim();
     const pass = $('login-pass').value;
     if (!email || !pass) return setMsg('msg-login', 'Veuillez remplir tous les champs.', false);
-    const { error } = await sb.auth.signInWithPassword({ email, password: pass });
-    if (error) return setMsg('msg-login', 'Email ou mot de passe incorrect.', false);
+    setMsg('msg-login', 'Connexion en cours…', true);
+    let res;
+    try {
+      res = await withTimeout(sb.auth.signInWithPassword({ email, password: pass }));
+    } catch (err) { return setMsg('msg-login', NO_SERVER, false); }
+    if (res.error) return setMsg('msg-login', 'Email ou mot de passe incorrect.', false);
+    setMsg('msg-login', 'Connecté.', true);
     e.target.reset();
     refreshAuth();
+  });
+
+  $('forgot').addEventListener('click', async e => {
+    e.preventDefault();
+    if (!sb) return needNet();
+    const email = $('login-id').value.trim();
+    if (!emailOk(email)) return setMsg('msg-login', 'Tapez votre email dans le champ ci-dessus, puis cliquez à nouveau sur « Mot de passe oublié ».', false);
+    try {
+      const { error } = await withTimeout(sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname }));
+      if (error) return setMsg('msg-login', error.message, false);
+      setMsg('msg-login', 'Si ce compte existe, un email de réinitialisation vient d\'être envoyé.', true);
+    } catch (err) { setMsg('msg-login', NO_SERVER, false); }
   });
 
   $('btn-logout').addEventListener('click', async () => {
@@ -1008,11 +1062,62 @@
   function route() {
     const enf = location.hash === '#inscription-enfant';
     document.querySelectorAll('main > section').forEach(sec => {
+      if (sec.id === 'admin') return;
       sec.hidden = enf ? sec.id !== 'inscription-enfant' : sec.id === 'inscription-enfant';
     });
     if (enf) window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', route);
+
+  // ---- Statut des inscriptions ----
+  const STATUTS = { en_attente: 'En attente', validee: 'Validée', refusee: 'Refusée' };
+  function labelStatut(s) { return STATUTS[s] || 'En attente'; }
+
+  // ---- Espace administration ----
+  async function renderAdmin() {
+    const list = $('ad-list');
+    list.textContent = '';
+    let q = sb.from('inscriptions')
+      .select('id, reference, nom, prenom, classe, annee, tel, quartier, statut')
+      .order('created_at', { ascending: false });
+    const filtre = $('ad-filter').value;
+    if (filtre) q = q.eq('classe', filtre);
+    const { data, error } = await q;
+    if (error) { list.textContent = 'Erreur : ' + error.message; return; }
+    if (!data.length) { list.textContent = 'Aucune demande pour le moment.'; return; }
+
+    data.forEach(r => {
+      const card = document.createElement('div');
+      card.className = 'mine-card';
+      const left = document.createElement('div');
+      const who = document.createElement('div'); who.className = 'who';
+      who.textContent = r.prenom + ' ' + r.nom + ' · ' + r.classe;
+      const meta = document.createElement('div'); meta.className = 'meta';
+      meta.textContent = r.reference + ' · ' + r.annee + ' · ' + r.tel + ' · ' + r.quartier;
+      left.appendChild(who); left.appendChild(meta);
+
+      const right = document.createElement('div');
+      right.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap';
+      const badge = document.createElement('span'); badge.className = 'badge';
+      badge.textContent = labelStatut(r.statut);
+      right.appendChild(badge);
+      [['validee', 'Valider'], ['refusee', 'Refuser'], ['en_attente', 'Remettre en attente']].forEach(([val, txt]) => {
+        if (r.statut === val) return;
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'chip'; b.textContent = txt;
+        b.addEventListener('click', async () => {
+          const { error: err } = await sb.from('inscriptions').update({ statut: val }).eq('id', r.id);
+          if (err) return alert('Mise à jour impossible : ' + err.message);
+          renderAdmin();
+        });
+        right.appendChild(b);
+      });
+      card.appendChild(left); card.appendChild(right);
+      list.appendChild(card);
+    });
+  }
+  $('ad-filter').addEventListener('change', renderAdmin);
+  $('ad-refresh').addEventListener('click', renderAdmin);
 
   // ---- Mes enfants ----
   async function renderMine() {
@@ -1020,7 +1125,7 @@
     box.textContent = '';
     if (!me || me.role !== 'parent') { box.hidden = true; return; }
     const { data: mine } = await sb.from('inscriptions')
-      .select('reference, prenom, nom, classe, annee').order('created_at', { ascending: true });
+      .select('reference, prenom, nom, classe, annee, statut').order('created_at', { ascending: true });
     if (!mine || !mine.length) { box.hidden = true; return; }
     box.hidden = false;
     box.className = 'glass-inner';
@@ -1034,7 +1139,7 @@
       const who = document.createElement('div'); who.className = 'who';
       who.textContent = r.prenom + ' ' + r.nom;
       const meta = document.createElement('div'); meta.className = 'meta';
-      meta.textContent = 'Réf. ' + r.reference + ' · ' + r.annee;
+      meta.textContent = 'Réf. ' + r.reference + ' · ' + r.annee + ' · ' + labelStatut(r.statut);
       left.appendChild(who); left.appendChild(meta);
       const cls = document.createElement('div'); cls.className = 'cls';
       cls.textContent = r.classe;
@@ -1094,8 +1199,13 @@
 
     const reference = 'IA-' + Math.random().toString(36).slice(2, 8).toUpperCase();
     const row = { reference, ...f, lieu: f.lieu || null, ecole: f.ecole || null, note: f.note || null };
-    const { error } = await sb.from('inscriptions').insert(row);
-    if (error) return setMsg('msg-enfant', "Impossible d'enregistrer l'inscription : " + error.message, false);
+    setMsg('msg-enfant', 'Envoi en cours…', true);
+    let res;
+    try {
+      res = await withTimeout(sb.from('inscriptions').insert(row));
+    } catch (err) { return setMsg('msg-enfant', NO_SERVER, false); }
+    if (res.error) return setMsg('msg-enfant', "Impossible d'enregistrer l'inscription : " + res.error.message, false);
+    setMsg('msg-enfant', '', true);
 
     await renderRecap({ ...row, age, parent: me.nom });
     $('enfant-wrap').hidden = true;
